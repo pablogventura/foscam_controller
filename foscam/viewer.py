@@ -114,6 +114,7 @@ def _load_viewer_prefs():
 def _save_viewer_prefs(
     volume, audio_gate_db, geometry=None, muted=None, volume_before_mute=None, ui_scale=None,
     hud_mode=None, sidebar_collapsed=None, sidebar_tab=None,
+    toolbar_pos=None, sidebar_pos=None,
 ):
     try:
         VIEWER_PREFS_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -135,6 +136,10 @@ def _save_viewer_prefs(
             data["sidebar_collapsed"] = bool(sidebar_collapsed)
         if sidebar_tab is not None:
             data["sidebar_tab"] = str(sidebar_tab)
+        if toolbar_pos is not None:
+            data["toolbar_pos"] = toolbar_pos
+        if sidebar_pos is not None:
+            data["sidebar_pos"] = sidebar_pos
         try:
             if VIEWER_PREFS_PATH.is_file():
                 with open(VIEWER_PREFS_PATH, encoding="utf-8") as f:
@@ -148,6 +153,15 @@ def _save_viewer_prefs(
             json.dump(data, f, indent=2)
     except OSError:
         pass
+
+
+def _parse_panel_pos(value):
+    if isinstance(value, (list, tuple)) and len(value) >= 2:
+        try:
+            return int(value[0]), int(value[1])
+        except (TypeError, ValueError):
+            return None
+    return None
 
 
 def _stream_channel_count(audio_stream) -> int:
@@ -220,6 +234,8 @@ class FoscamViewer:
         self._sidebar_tab = str(prefs.get("sidebar_tab", "monitor"))
         if self._sidebar_tab not in ("monitor", "audio", "motion", "advanced"):
             self._sidebar_tab = "monitor"
+        self._toolbar_pos = _parse_panel_pos(prefs.get("toolbar_pos"))
+        self._sidebar_pos = _parse_panel_pos(prefs.get("sidebar_pos"))
         self._video_photo = None
         self._last_image_size = None
         self._display_frame_count = 0
@@ -396,6 +412,9 @@ class FoscamViewer:
             on_ptz_stop=self._ptz_stop,
             on_ptz_reset=self._ptz_reset,
             on_ptz_toast=self._ptz_pad_toast,
+            toolbar_pos=self._toolbar_pos,
+            sidebar_pos=self._sidebar_pos,
+            on_panel_moved=self._on_panel_moved,
         )
         self.ui.set_hud_mode(self._hud_mode)
         if self._sidebar_collapsed:
@@ -449,6 +468,13 @@ class FoscamViewer:
 
     def _on_sidebar_tab_change(self, tab_id: str) -> None:
         self._sidebar_tab = tab_id
+        self._schedule_save_prefs()
+
+    def _on_panel_moved(self, panel: str, rel_x: int, rel_y: int) -> None:
+        if panel == "toolbar":
+            self._toolbar_pos = (rel_x, rel_y)
+        elif panel == "sidebar":
+            self._sidebar_pos = (rel_x, rel_y)
         self._schedule_save_prefs()
 
     def _ptz_pad_toast(self, label: str) -> None:
@@ -555,6 +581,8 @@ class FoscamViewer:
             hud_mode=self._hud_mode,
             sidebar_collapsed=self._sidebar_collapsed,
             sidebar_tab=self._sidebar_tab,
+            toolbar_pos=list(self._toolbar_pos) if self._toolbar_pos else None,
+            sidebar_pos=list(self._sidebar_pos) if self._sidebar_pos else None,
         )
         save_motion_to_prefs(VIEWER_PREFS_PATH, self.motion_settings)
 
@@ -1334,12 +1362,12 @@ class FoscamViewer:
                     return existing
                 except tk.TclError:
                     pass
-            photo = tk.PhotoImage(master=self.root, data=data, format="PPM")
+            photo = tk.PhotoImage(master=self.video_label, data=data, format="PPM")
             self._photo_size = (w, h)
             return photo
         except tk.TclError:
             image = Image.fromarray(rgb_array)
-            photo = ImageTk.PhotoImage(image=image, master=self.root)
+            photo = ImageTk.PhotoImage(image=image, master=self.video_label)
             self._photo_size = (rgb_array.shape[1], rgb_array.shape[0])
             return photo
 
@@ -2539,13 +2567,19 @@ Sin ellos se usa ffplay en subproceso (sin sync perfecto).
             sys.exit(1)
 
     overlay_opacity = None
+    chrome_opacity = None
     try:
         if "overlay_opacity" in prefs:
             overlay_opacity = float(prefs["overlay_opacity"])
+        if "chrome_opacity" in prefs:
+            chrome_opacity = float(prefs["chrome_opacity"])
     except (TypeError, ValueError):
         overlay_opacity = None
+        chrome_opacity = None
 
-    ui_theme.apply_theme(float(ui_scale), overlay_opacity=overlay_opacity)
+    ui_theme.apply_theme(
+        float(ui_scale), overlay_opacity=overlay_opacity, chrome_opacity=chrome_opacity,
+    )
     root = ctk.CTk()
     app = FoscamViewer(
         root, args.ip.strip(), args.port, args.user, args.password,

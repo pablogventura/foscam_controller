@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 import tkinter as tk
-from typing import Optional
+from typing import Callable, Optional, Tuple
 
 import customtkinter as ctk
 
 from foscam.ui import theme as th
 
 OVERLAY_HOVER_ALPHA = 0.94
+_HOVER_LEAVE_MS = 60
 
 
 def _default_idle_alpha() -> float:
     return th.overlay_idle_alpha()
-_HOVER_LEAVE_MS = 60
 
 
 class OverlayWindow:
@@ -37,16 +37,15 @@ class OverlayWindow:
         self._hovered = False
         self._leave_after: Optional[str] = None
         self._geom: tuple[int, int, int, int] = (0, 0, 1, 1)
+        self._pinned_rel: Optional[Tuple[int, int]] = None
+        self._on_moved: Optional[Callable[[int, int], None]] = None
+        self._drag_start: Optional[tuple[int, int, int, int]] = None
 
         self.win = ctk.CTkToplevel(master)
         self.win.withdraw()
         self.win.overrideredirect(True)
         self.win.transient(master)
         self.win.attributes("-alpha", self._idle_alpha)
-        try:
-            self.win.attributes("-type", "splash")
-        except tk.TclError:
-            pass
 
         if framed:
             frame_kw = dict(
@@ -70,6 +69,65 @@ class OverlayWindow:
     def register_widget(self, widget: tk.Misc) -> None:
         """Compat: el hover se detecta a nivel de ventana."""
         _ = widget
+
+    @property
+    def pinned_rel(self) -> Optional[Tuple[int, int]]:
+        return self._pinned_rel
+
+    def set_pinned_rel(self, x: Optional[int], y: Optional[int]) -> None:
+        if x is None or y is None:
+            self._pinned_rel = None
+        else:
+            self._pinned_rel = (int(x), int(y))
+
+    def clear_pinned(self) -> None:
+        self._pinned_rel = None
+
+    def enable_drag(
+        self,
+        drag_widget: tk.Misc,
+        *,
+        on_moved: Optional[Callable[[int, int], None]] = None,
+    ) -> None:
+        self._on_moved = on_moved
+        drag_widget.bind("<ButtonPress-1>", self._drag_start_event, add="+")
+        drag_widget.bind("<B1-Motion>", self._drag_motion_event, add="+")
+        drag_widget.bind("<ButtonRelease-1>", self._drag_end_event, add="+")
+
+    def _root_box(self) -> tuple[int, int, int, int]:
+        root = self.master.winfo_toplevel()
+        return (
+            root.winfo_rootx(),
+            root.winfo_rooty(),
+            max(1, root.winfo_width()),
+            max(1, root.winfo_height()),
+        )
+
+    def _clamp_screen_pos(self, x: int, y: int, w: int, h: int) -> tuple[int, int]:
+        rx, ry, rw, rh = self._root_box()
+        x = max(rx, min(int(x), rx + rw - max(1, w)))
+        y = max(ry, min(int(y), ry + rh - max(1, h)))
+        return x, y
+
+    def _drag_start_event(self, event) -> None:
+        if self._destroyed:
+            return
+        self._drag_start = (event.x_root, event.y_root, self._geom[0], self._geom[1])
+
+    def _drag_motion_event(self, event) -> None:
+        if self._destroyed or self._drag_start is None:
+            return
+        sx, sy, ox, oy = self._drag_start
+        w, h = self._geom[2], self._geom[3]
+        nx, ny = self._clamp_screen_pos(ox + event.x_root - sx, oy + event.y_root - sy, w, h)
+        self.set_geometry(nx, ny, w, h, user_placed=True)
+
+    def _drag_end_event(self, _event) -> None:
+        if self._destroyed:
+            return
+        self._drag_start = None
+        if self._pinned_rel and self._on_moved:
+            self._on_moved(self._pinned_rel[0], self._pinned_rel[1])
 
     def _on_pointer_enter(self, _event=None) -> None:
         if self._destroyed:
@@ -126,12 +184,18 @@ class OverlayWindow:
         except tk.TclError:
             pass
 
-    def set_geometry(self, x: int, y: int, width: int, height: int) -> None:
+    def set_geometry(
+        self, x: int, y: int, width: int, height: int, *, user_placed: bool = False,
+    ) -> None:
         if self._destroyed:
             return
         width = max(1, int(width))
         height = max(1, int(height))
+        x, y = self._clamp_screen_pos(x, y, width, height)
         geom = (int(x), int(y), width, height)
+        if user_placed:
+            rx, ry, _, _ = self._root_box()
+            self._pinned_rel = (x - rx, y - ry)
         if geom == self._geom:
             return
         self._geom = geom
@@ -139,6 +203,12 @@ class OverlayWindow:
             self.win.geometry(f"{width}x{height}+{int(x)}+{int(y)}")
         except tk.TclError:
             pass
+
+    def place_relative(
+        self, rel_x: int, rel_y: int, width: int, height: int, *, user_placed: bool = False,
+    ) -> None:
+        rx, ry, _, _ = self._root_box()
+        self.set_geometry(rx + rel_x, ry + rel_y, width, height, user_placed=user_placed)
 
     def reset_idle(self) -> None:
         """Fuerza opacidad en reposo (p. ej. al mostrar el panel)."""

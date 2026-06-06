@@ -10,8 +10,10 @@ import tkinter.font as tkfont
 
 DEFAULT_UI_SCALE = 1.5
 DEFAULT_OVERLAY_IDLE_ALPHA = 0.78
+DEFAULT_CHROME_OVERLAY_IDLE_ALPHA = 0.52
 _UI_SCALE = DEFAULT_UI_SCALE
 _overlay_idle_alpha = DEFAULT_OVERLAY_IDLE_ALPHA
+_chrome_overlay_idle_alpha = DEFAULT_CHROME_OVERLAY_IDLE_ALPHA
 
 SIDEBAR_WIDTH_BASE = 300
 SIDEBAR_COLLAPSED_WIDTH_BASE = 56
@@ -106,6 +108,15 @@ def overlay_idle_alpha() -> float:
     return _overlay_idle_alpha
 
 
+def chrome_overlay_idle_alpha() -> float:
+    return _chrome_overlay_idle_alpha
+
+
+def set_chrome_overlay_idle_alpha(alpha: float) -> None:
+    global _chrome_overlay_idle_alpha
+    _chrome_overlay_idle_alpha = max(0.35, min(1.0, float(alpha)))
+
+
 def sidebar_width() -> int:
     return int(SIDEBAR_WIDTH_BASE * _UI_SCALE)
 
@@ -133,6 +144,16 @@ def overlay_panel_kwargs(*, corner_radius: int = RADIUS_LG) -> dict:
         "fg_color": OVERLAY_BG,
         "border_width": 1,
         "border_color": OVERLAY_BORDER,
+        "corner_radius": corner_radius,
+    }
+
+
+def transparent_chrome_panel_kwargs(*, corner_radius: int = RADIUS_MD) -> dict:
+    """Panel toolbar más ligero sobre vídeo (sin Toplevel)."""
+    return {
+        "fg_color": "#12161e",
+        "border_width": 1,
+        "border_color": "#4a5264",
         "corner_radius": corner_radius,
     }
 
@@ -189,13 +210,16 @@ def theme_json_path() -> Path:
         return Path(path)
 
 
-def apply_theme(ui_scale: Optional[float] = None, overlay_opacity: Optional[float] = None) -> float:
+def apply_theme(ui_scale: Optional[float] = None, overlay_opacity: Optional[float] = None,
+                chrome_opacity: Optional[float] = None) -> float:
     global _UI_SCALE
     scale = float(ui_scale if ui_scale is not None else DEFAULT_UI_SCALE)
     scale = max(0.75, min(3.0, scale))
     _UI_SCALE = scale
     if overlay_opacity is not None:
         set_overlay_idle_alpha(float(overlay_opacity))
+    if chrome_opacity is not None:
+        set_chrome_overlay_idle_alpha(float(chrome_opacity))
 
     ctk.set_appearance_mode("dark")
     try:

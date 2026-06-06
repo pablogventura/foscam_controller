@@ -41,6 +41,11 @@ class SidebarBuilder:
         s = self.shell
         header = ctk.CTkFrame(panel, fg_color="transparent")
         header.pack(fill=tk.X, padx=th.SPACE_S, pady=(th.SPACE_S, th.SPACE_XS))
+        s._sidebar_drag_handle = ctk.CTkLabel(
+            header, text="⋮⋮", width=16, font=th.caption_font(),
+            text_color=th.TEXT_MUTED, cursor="fleur",
+        )
+        s._sidebar_drag_handle.pack(side=tk.LEFT, padx=(0, 4))
         ctk.CTkLabel(header, text="Controles", font=th.section_font(), text_color=th.ACCENT).pack(
             side=tk.LEFT,
         )

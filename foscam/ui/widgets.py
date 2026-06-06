@@ -203,8 +203,11 @@ class StatusPill(ctk.CTkFrame):
         "reconnecting": (th.WARNING, "Reconectando"),
     }
 
-    def __init__(self, master, **kwargs):
-        panel = th.chrome_panel_kwargs(corner_radius=th.RADIUS_LG)
+    def __init__(self, master, *, compact: bool = False, **kwargs):
+        if compact:
+            panel = dict(fg_color="transparent", corner_radius=th.RADIUS_LG, border_width=0)
+        else:
+            panel = th.chrome_panel_kwargs(corner_radius=th.RADIUS_LG)
         panel.update(kwargs)
         super().__init__(master, **panel)
         self._dot = ctk.CTkLabel(self, text="●", width=16, font=ctk.CTkFont(size=14))
