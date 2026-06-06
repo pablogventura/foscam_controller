@@ -1,6 +1,6 @@
 """Layout principal del visor CustomTkinter (HUD overlay sobre vídeo)."""
 
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 import tkinter as tk
 
@@ -8,36 +8,15 @@ import customtkinter as ctk
 
 from foscam.ui import theme as th
 from foscam.ui.overlay import OverlayWindow
+from foscam.ui.sidebar import SidebarBuilder
 from foscam.ui.widgets import (
+    HelpPanel,
+    IconButton,
     IndicatorStrip,
     ReconnectBanner,
-    SectionCard,
     StatusPill,
-    VuMeter,
+    StatusToast,
 )
-
-HELP_TEXT = """Atajos de teclado
-• Flechas: mover PTZ (soltar para parar)
-• 0: posición por defecto (ptzReset)
-• a / s: subir / bajar volumen
-• m: overlay movimiento en vivo
-• v: zonas MD configuradas
-• Z (mayúscula): zoom automático
-• H: HUD completo ↔ modo indicadores
-• [ / ]: colapsar / expandir panel lateral
-• F11: pantalla completa (mantiene HUD)
-• Esc: salir de pantalla completa
-
-Movimiento: rojo = cambio en imagen; azul = zonas MD de la cámara.
-Zoom auto: acerca al detectar movimiento y vuelve a vista normal al parar.
-
-Umbral de ruido: solo pasa audio por encima del umbral (pre-volumen).
-Indicador Puerta: ABIERTA / CERRADA según el bloque actual del stream.
-
-NVIDIA: si hay GPU, se usa automáticamente (--no-nvidia fuerza CPU).
-Diagnóstico gate: --audio-gate-debug o FOSCAM_AUDIO_GATE_DEBUG=1.
-
-Escala UI: --ui-scale 1.5 (o clave ui_scale en viewer.json)."""
 
 
 class ViewerShell:
@@ -51,14 +30,16 @@ class ViewerShell:
         self.root = root
         self.host = host
         self._camera_title = camera_title or host
-        self._details_open = False
         self._help_open = False
         self._hud_mode = "full"
         self._sidebar_collapsed = False
+        self._sidebar_tab = "monitor"
         self._overlays: List[OverlayWindow] = []
         self._chrome_parts: List[ctk.CTkFrame] = []
         self._sync_after_id: Optional[str] = None
         self._alive = True
+        self._on_tab_change: Optional[Callable[[str], None]] = None
+        self._toast: Optional[StatusToast] = None
 
     def build(
         self,
@@ -75,13 +56,20 @@ class ViewerShell:
         on_gate_change,
         on_gate_preset,
         on_display_resize,
-        on_toggle_details,
         on_toggle_help,
         on_toggle_hud=None,
         on_toggle_sidebar=None,
         motion=None,
         on_motion_change=None,
+        sidebar_tab: str = "monitor",
+        on_tab_change=None,
+        on_ptz_move=None,
+        on_ptz_stop=None,
+        on_ptz_reset=None,
+        on_ptz_toast=None,
     ) -> None:
+        self._sidebar_tab = sidebar_tab if sidebar_tab in ("monitor", "audio", "motion", "advanced") else "monitor"
+        self._on_tab_change = on_tab_change
         self.root.configure(fg_color=th.BG_APP)
         scale = th.get_ui_scale()
         margin = int(self._OVERLAY_MARGIN * scale)
@@ -112,17 +100,22 @@ class ViewerShell:
 
         self._build_toolbar(
             on_snapshot, on_disconnect, on_mute_toggle,
-            on_toggle_help, on_toggle_hud,
+            on_toggle_hud,
         )
-        self._build_footer(on_toggle_details, on_toggle_help)
+        self._build_footer(on_toggle_help)
         self._build_sidebar(
             initial_volume, gate_db, gate_min, gate_max,
             on_volume_change, on_gate_change, on_gate_preset,
             on_toggle_sidebar,
             motion=motion,
             on_motion_change=on_motion_change,
+            params_display=params_display,
+            on_ptz_move=on_ptz_move,
+            on_ptz_stop=on_ptz_stop,
+            on_ptz_reset=on_ptz_reset,
+            on_ptz_toast=on_ptz_toast,
         )
-        self._build_floating_panels(params_display)
+        self._build_help_panel()
 
         self._margin = margin
         self._toolbar_h = toolbar_h
@@ -242,11 +235,10 @@ class ViewerShell:
             self._show_chrome()
             self._sync_sidebar_geometry(rx, ry, rw, rh, th_h, ft_h)
             self.indicator_overlay.hide()
-            self._sync_floating_panels_geometry(rx, ry, rw, rh, ft_h, cw)
+            self._sync_help_geometry(rx, ry, rw, rh, ft_h, cw)
         else:
             self._hide_chrome()
             self.sidebar.hide()
-            self.details_overlay.hide()
             self.help_overlay.hide()
             self._sync_indicator_geometry(rx, ry, rw, rh)
 
@@ -279,26 +271,17 @@ class ViewerShell:
         h = max(int(180 * th.get_ui_scale()), self.indicator_strip.winfo_reqheight() + 16)
         x = rx + rw - w - m
         y = ry + rh - h - m
-        # Evitar solaparse con zona inferior izquierda reservada al vídeo limpio
         self.indicator_overlay.set_geometry(x, y, w, h)
         self.indicator_overlay.show()
 
-    def _sync_floating_panels_geometry(
+    def _sync_help_geometry(
         self, rx: int, ry: int, rw: int, rh: int, footer_h: int, content_w: int,
     ) -> None:
         m = self._margin
         y_off = footer_h + m
-        if self._details_open:
-            self.details_panel.update_idletasks()
-            dh = max(100, self.details_panel.winfo_reqheight() + 8)
-            self.details_overlay.set_geometry(rx + m, ry + rh - y_off - dh, content_w, dh)
-            self.details_overlay.show()
-            y_off += dh
-        else:
-            self.details_overlay.hide()
         if self._help_open:
             self.help_panel.update_idletasks()
-            hh = max(120, self.help_panel.winfo_reqheight() + 8)
+            hh = max(160, self.help_panel.winfo_reqheight() + 8)
             self.help_overlay.set_geometry(rx + m, ry + rh - y_off - hh, content_w, hh)
             self.help_overlay.show()
         else:
@@ -316,32 +299,32 @@ class ViewerShell:
         y = ry + (rh - h) // 2
         self.reconnect_overlay.set_geometry(x, y, w, h)
 
-    def _build_toolbar(self, on_snapshot, on_disconnect, on_mute, on_help, on_toggle_hud):
+    def _build_toolbar(self, on_snapshot, on_disconnect, on_mute, on_toggle_hud):
         host = self.video_label
         self.toolbar_left = self._register_chrome(
-            ctk.CTkFrame(host, fg_color="transparent", corner_radius=0),
+            ctk.CTkFrame(host, **th.chrome_panel_kwargs(corner_radius=10)),
         )
         left = self.toolbar_left
         left_inner = ctk.CTkFrame(left, fg_color="transparent")
-        left_inner.pack(side=tk.LEFT)
+        left_inner.pack(side=tk.LEFT, padx=4, pady=4)
         self.status_pill = StatusPill(left_inner)
-        self.status_pill.pack(side=tk.LEFT, padx=(0, 12))
+        self.status_pill.pack(side=tk.LEFT, padx=(0, th.SPACE_S))
         titles = ctk.CTkFrame(left_inner, fg_color="transparent")
         titles.pack(side=tk.LEFT)
         self.title_var = tk.StringVar(value=self._camera_title)
         self.host_var = tk.StringVar(value=self.host)
         ctk.CTkLabel(
             titles, textvariable=self.title_var, font=th.title_font(),
-            text_color=th.TEXT_GHOST,
+            text_color=th.TEXT,
         ).pack(anchor=tk.W)
         ctk.CTkLabel(
             titles, textvariable=self.host_var, font=th.muted_font(),
-            text_color=th.TEXT_GHOST_MUTED,
+            text_color=th.TEXT_MUTED,
         ).pack(anchor=tk.W)
         self.fps_var = tk.StringVar(value="")
         ctk.CTkLabel(
             titles, textvariable=self.fps_var, font=th.muted_font(),
-            text_color=th.TEXT_GHOST_MUTED,
+            text_color=th.TEXT_MUTED,
         ).pack(anchor=tk.W)
 
         self.toolbar_right = self._register_chrome(
@@ -349,446 +332,108 @@ class ViewerShell:
         )
         right = self.toolbar_right
 
-        self.hud_btn = ctk.CTkButton(
-            right, text="H", width=36, height=32,
-            **th.chrome_button_kwargs(),
-            command=on_toggle_hud or self.toggle_hud,
-        )
-        self.hud_btn.pack(side=tk.RIGHT, padx=4)
-
-        self.help_btn = ctk.CTkButton(
-            right, text="?", width=36, height=32,
-            **th.chrome_button_kwargs(),
-            command=on_help,
-        )
-        self.help_btn.pack(side=tk.RIGHT, padx=4)
-
-        self.mute_btn = ctk.CTkButton(
-            right, text="Silenciar", width=90, height=32,
-            **th.chrome_button_kwargs(),
-            command=on_mute,
-        )
-        self.mute_btn.pack(side=tk.RIGHT, padx=4)
-
-        self.disconnect_btn = ctk.CTkButton(
-            right, text="Salir", width=80, height=32,
+        self.disconnect_btn = IconButton(
+            right, text="Salir", width=72, height=32,
+            tooltip="Cerrar visor",
             **th.chrome_button_kwargs(danger=True),
             command=on_disconnect,
         )
         self.disconnect_btn.pack(side=tk.RIGHT, padx=4)
 
-        self.snapshot_btn = ctk.CTkButton(
+        self.hud_btn = IconButton(
+            right, text="HUD", width=52, height=32,
+            tooltip="Alternar HUD completo / indicadores (H)",
+            **th.chrome_button_kwargs(),
+            command=on_toggle_hud or self.toggle_hud,
+        )
+        self.hud_btn.pack(side=tk.RIGHT, padx=4)
+
+        self.mute_btn = IconButton(
+            right, text="Silenciar", width=90, height=32,
+            tooltip="Silenciar o activar audio",
+            **th.chrome_button_kwargs(),
+            command=on_mute,
+        )
+        self.mute_btn.pack(side=tk.RIGHT, padx=4)
+
+        self.snapshot_btn = IconButton(
             right, text="Captura", width=90, height=32,
+            tooltip="Guardar captura del frame actual",
             **th.chrome_button_kwargs(accent=True),
             command=on_snapshot,
         )
         self.snapshot_btn.pack(side=tk.RIGHT, padx=4)
 
-    def _build_footer(self, on_toggle_details, on_toggle_help):
+    def _build_footer(self, on_toggle_help):
         host = self.video_label
         self.footer_left = self._register_chrome(
             ctk.CTkFrame(host, **th.chrome_panel_kwargs(corner_radius=8)),
         )
         self.status_var = tk.StringVar(value=f"Conectando a {self.host}…")
-        ctk.CTkLabel(
+        self._status_label = ctk.CTkLabel(
             self.footer_left, textvariable=self.status_var, anchor=tk.W,
             font=th.small_font(), text_color=th.TEXT,
-        ).pack(side=tk.LEFT, padx=(4, 8), pady=2)
+        )
+        self._status_label.pack(side=tk.LEFT, padx=(4, 8), pady=2)
+        self._toast = StatusToast(self.root, self.status_var, self._status_label)
 
         self.footer_right = self._register_chrome(
             ctk.CTkFrame(host, **th.chrome_panel_kwargs(corner_radius=8)),
         )
         panel = self.footer_right
 
-        self.btn_help_toggle = ctk.CTkButton(
-            panel, text="Ayuda ▾", width=80, height=28,
+        self.btn_help_toggle = IconButton(
+            panel, text="Ayuda ▾", width=88, height=28,
+            tooltip="Atajos de teclado y ayuda",
             **th.chrome_button_kwargs(),
             command=on_toggle_help,
         )
         self.btn_help_toggle.pack(side=tk.RIGHT, padx=(2, 4), pady=2)
 
-        self.btn_details_toggle = ctk.CTkButton(
-            panel, text="Detalles ▾", width=90, height=26,
-            **th.chrome_button_kwargs(accent=True),
-            command=on_toggle_details,
-        )
-        self.btn_details_toggle.pack(side=tk.RIGHT, padx=4, pady=4)
-
     def _build_sidebar(
         self, vol, gate_db, gate_min, gate_max, on_vol, on_gate, on_preset, on_toggle_sidebar,
-        motion=None, on_motion_change=None,
+        motion=None, on_motion_change=None, params_display="",
+        on_ptz_move=None, on_ptz_stop=None, on_ptz_reset=None, on_ptz_toast=None,
     ):
         self.sidebar = self._make_overlay(framed=True)
         panel = self.sidebar.body
-        header = ctk.CTkFrame(panel, fg_color="transparent")
-        header.pack(fill=tk.X, padx=8, pady=(8, 4))
-        ctk.CTkLabel(header, text="Controles", font=th.section_font(), text_color=th.ACCENT).pack(
-            side=tk.LEFT,
+        SidebarBuilder(self).build(
+            panel,
+            vol=vol,
+            gate_db=gate_db,
+            gate_min=gate_min,
+            gate_max=gate_max,
+            on_vol=on_vol,
+            on_gate=on_gate,
+            on_preset=on_preset,
+            on_toggle_sidebar=on_toggle_sidebar,
+            motion=motion,
+            on_motion_change=on_motion_change,
+            params_display=params_display,
+            initial_tab=self._sidebar_tab,
+            on_tab_change=self._handle_tab_change,
+            on_ptz_move=on_ptz_move,
+            on_ptz_stop=on_ptz_stop,
+            on_ptz_reset=on_ptz_reset,
+            on_ptz_toast=on_ptz_toast,
         )
-        self.sidebar_toggle_btn = ctk.CTkButton(
-            header, text="«", width=28, height=24,
-            **th.chrome_button_kwargs(),
-            command=on_toggle_sidebar or self.toggle_sidebar_collapsed,
-        )
-        self.sidebar_toggle_btn.pack(side=tk.RIGHT)
-
-        self._sidebar_body = ctk.CTkFrame(panel, fg_color="transparent")
-        self._sidebar_body.pack(fill=tk.BOTH, expand=True)
-
-        self._sidebar_collapsed_view = ctk.CTkFrame(panel, fg_color="transparent")
-        ctk.CTkButton(
-            self._sidebar_collapsed_view, text="»", width=28, height=28,
-            **th.chrome_button_kwargs(),
-            command=on_toggle_sidebar or self.toggle_sidebar_collapsed,
-        ).pack(pady=(8, 4))
-        cw = max(32, th.sidebar_collapsed_width() - 20)
-        _, mh = th.indicator_meter_size()
-        self._sidebar_mini_motion = ctk.CTkProgressBar(
-            self._sidebar_collapsed_view, width=cw, height=6, orientation="horizontal",
-        )
-        self._sidebar_mini_motion.pack(padx=6, pady=(2, 4))
-        self._sidebar_mini_motion.set(0)
-        self.sidebar_mini_vu = VuMeter(self._sidebar_collapsed_view, width=cw, height=mh)
-        self.sidebar_mini_vu.pack(padx=6, pady=4)
-        self._sidebar_mini_db_var = tk.StringVar(value="— dB")
-        ctk.CTkLabel(
-            self._sidebar_collapsed_view, textvariable=self._sidebar_mini_db_var,
-            font=ctk.CTkFont(size=9), text_color=th.TEXT_MUTED, wraplength=cw + 8,
-        ).pack(padx=4, pady=(0, 8))
-
-        scroll = ctk.CTkScrollableFrame(
-            self._sidebar_body, fg_color="transparent", width=th.sidebar_width() - 24,
-        )
-        scroll.pack(fill=tk.BOTH, expand=True, padx=4, pady=(0, 8))
-
-        activity = SectionCard(scroll, "ACTIVIDAD")
-        activity.pack(fill=tk.X, padx=4, pady=(4, 4))
-
-        ctk.CTkLabel(activity.body, text="Movimiento (imagen)", font=th.muted_font()).pack(anchor=tk.W)
-        self._motion_meter = ctk.CTkProgressBar(activity.body, height=10)
-        self._motion_meter.pack(fill=tk.X, pady=(4, 8))
-        self._motion_meter.set(0)
-
-        ctk.CTkLabel(activity.body, text="Nivel audio", font=th.muted_font()).pack(anchor=tk.W)
-        mw, mh = th.audio_meter_size()
-        self.vu_meter = VuMeter(activity.body, width=mw, height=mh)
-        self.vu_meter.pack(fill=tk.X, pady=(4, 0))
-        self._audio_level_label_var = tk.StringVar(value="— dB")
-        ctk.CTkLabel(
-            activity.body, textvariable=self._audio_level_label_var,
-            font=th.small_font(), text_color=th.TEXT_MUTED,
-        ).pack(anchor=tk.W)
-        ctk.CTkLabel(
-            activity.body, text="Línea roja = umbral de ruido",
-            font=ctk.CTkFont(size=9), text_color=th.TEXT_MUTED,
-        ).pack(anchor=tk.W, pady=(0, 4))
-
-        audio = SectionCard(scroll, "AUDIO")
-        audio.pack(fill=tk.X, padx=4, pady=4)
-
-        ctk.CTkLabel(audio.body, text="Volumen", font=th.muted_font()).pack(anchor=tk.W)
-        self.vol_slider = ctk.CTkSlider(
-            audio.body, from_=0, to=100, number_of_steps=100,
-            command=lambda v: on_vol(float(v)),
-        )
-        self.vol_slider.set(vol)
-        self.vol_slider.pack(fill=tk.X, pady=(4, 0))
-        self._vol_label_var = tk.StringVar(value=f"{int(vol)} %")
-        ctk.CTkLabel(
-            audio.body, textvariable=self._vol_label_var,
-            font=th.small_font(), text_color=th.TEXT_MUTED,
-        ).pack(anchor=tk.W, pady=(0, 8))
-
-        ctk.CTkLabel(audio.body, text="Umbral de ruido", font=th.muted_font()).pack(anchor=tk.W)
-        self.gate_slider = ctk.CTkSlider(
-            audio.body, from_=gate_min, to=gate_max, number_of_steps=int(gate_max - gate_min),
-            command=lambda v: on_gate(float(v)),
-        )
-        self.gate_slider.set(gate_db)
-        self.gate_slider.pack(fill=tk.X, pady=(4, 0))
-        self._gate_label_var = tk.StringVar(value=f"{gate_db:.0f} dB")
-        ctk.CTkLabel(
-            audio.body, textvariable=self._gate_label_var,
-            font=th.small_font(), text_color=th.TEXT_MUTED,
-        ).pack(anchor=tk.W, pady=(0, 6))
-
-        presets = ctk.CTkFrame(audio.body, fg_color="transparent")
-        presets.pack(fill=tk.X, pady=(0, 8))
-        self._preset_buttons = {}
-        for label, db in (("Llanto", -38), ("Suave", -48), ("Off", -90)):
-            btn = ctk.CTkButton(
-                presets, text=label, width=72, height=26,
-                **th.chrome_button_kwargs(),
-                font=th.small_font(),
-                command=lambda d=db: on_preset(d),
-            )
-            btn.pack(side=tk.LEFT, padx=(0, 6))
-            self._preset_buttons[float(db)] = btn
-        self.highlight_gate_preset(gate_db)
-
-        gate_row = ctk.CTkFrame(audio.body, fg_color="transparent")
-        gate_row.pack(fill=tk.X, pady=(0, 4))
-        ctk.CTkLabel(gate_row, text="Puerta", font=th.muted_font()).pack(side=tk.LEFT)
-        self._gate_state_var = tk.StringVar(value="N/D")
-        self.gate_state_badge = ctk.CTkLabel(
-            gate_row, textvariable=self._gate_state_var,
-            font=th.small_font(), text_color=th.TEXT_MUTED,
-            fg_color="transparent", corner_radius=6,
-        )
-        self.gate_state_badge.pack(side=tk.RIGHT)
-
-        alarm = SectionCard(scroll, "ALARMA")
-        alarm.pack(fill=tk.X, padx=4, pady=4)
-
-        ctk.CTkLabel(alarm.body, text="Alarma cámara", font=th.muted_font()).pack(anchor=tk.W)
-        self._camera_alarm_meter = ctk.CTkProgressBar(alarm.body, height=10)
-        self._camera_alarm_meter.pack(fill=tk.X, pady=4)
-        self._camera_alarm_meter.set(0)
-        self._camera_alarm_label_var = tk.StringVar(value="N/D")
-        self.alarm_badge = ctk.CTkLabel(
-            alarm.body, textvariable=self._camera_alarm_label_var,
-            font=th.small_font(), text_color=th.TEXT_MUTED,
-            fg_color="transparent", corner_radius=6,
-        )
-        self.alarm_badge.pack(anchor=tk.W, pady=(0, 4))
-
-        if motion is not None and on_motion_change is not None:
-            self._build_motion_section(scroll, motion, on_motion_change)
-
-        self.resolution_var = tk.StringVar(value="")
-        self.display_size_var = tk.StringVar(value="")
-        self.decode_backend_var = tk.StringVar(value="")
-        self.volume_var = tk.StringVar(value="Vol: --")
         self.sidebar.register_widget(panel)
 
-    def _build_motion_section(self, scroll, motion, on_change):
-        mov = SectionCard(scroll, "MOVIMIENTO")
-        mov.pack(fill=tk.X, padx=4, pady=4)
-        body = mov.body
+    def _handle_tab_change(self, tab_id: str) -> None:
+        self._sidebar_tab = tab_id
+        if self._on_tab_change:
+            self._on_tab_change(tab_id)
 
-        self._motion_live_var = tk.BooleanVar(value=bool(motion.get("show_live_overlay", False)))
-        ctk.CTkSwitch(
-            body, text="Overlay movimiento", variable=self._motion_live_var,
-            command=lambda: on_change("show_live_overlay", self._motion_live_var.get()),
-        ).pack(anchor=tk.W, pady=2)
-
-        self._motion_zones_var = tk.BooleanVar(value=bool(motion.get("show_configured_zones", False)))
-        ctk.CTkSwitch(
-            body, text="Zonas MD cámara", variable=self._motion_zones_var,
-            command=lambda: on_change("show_configured_zones", self._motion_zones_var.get()),
-        ).pack(anchor=tk.W, pady=2)
-
-        self._motion_auto_var = tk.BooleanVar(value=bool(motion.get("auto_zoom_enabled", False)))
-        ctk.CTkSwitch(
-            body, text="Zoom automático", variable=self._motion_auto_var,
-            command=lambda: on_change("auto_zoom.enabled", self._motion_auto_var.get()),
-        ).pack(anchor=tk.W, pady=2)
-
-        self._motion_zoom_state_var = tk.StringVar(value="Zoom: normal")
-        ctk.CTkLabel(
-            body, textvariable=self._motion_zoom_state_var,
-            font=th.small_font(), text_color=th.TEXT_MUTED,
-        ).pack(anchor=tk.W, pady=(0, 4))
-
-        self._motion_ptz_caps_var = tk.StringVar(value="PTZ: …")
-        ctk.CTkLabel(
-            body, textvariable=self._motion_ptz_caps_var,
-            font=ctk.CTkFont(size=9), text_color=th.TEXT_MUTED,
-        ).pack(anchor=tk.W, pady=(0, 4))
-
-        ctk.CTkLabel(body, text="Sensibilidad", font=th.muted_font()).pack(anchor=tk.W)
-        self._motion_sens_slider = ctk.CTkSlider(
-            body, from_=0, to=100, number_of_steps=100,
-            command=lambda v: on_change("sensitivity", float(v)),
-        )
-        self._motion_sens_slider.set(float(motion.get("sensitivity", 50)))
-        self._motion_sens_slider.pack(fill=tk.X, pady=(2, 4))
-
-        ctk.CTkLabel(body, text="Segundos sin movimiento", font=th.muted_font()).pack(anchor=tk.W)
-        self._motion_return_slider = ctk.CTkSlider(
-            body, from_=1, to=30, number_of_steps=29,
-            command=lambda v: on_change("auto_zoom.return_sec", float(v)),
-        )
-        self._motion_return_slider.set(float(motion.get("auto_zoom_return_sec", 5)))
-        self._motion_return_slider.pack(fill=tk.X, pady=(2, 4))
-
-        ctk.CTkLabel(body, text="Modo zoom", font=th.muted_font()).pack(anchor=tk.W)
-        self._motion_mode = ctk.CTkOptionMenu(
-            body,
-            values=["auto", "digital", "ptz", "ptz_pan_digital_zoom"],
-            command=lambda v: on_change("auto_zoom.mode", v),
-        )
-        self._motion_mode.set(str(motion.get("auto_zoom_mode", "auto")))
-        self._motion_mode.pack(fill=tk.X, pady=(2, 4))
-
-        ptz_row = ctk.CTkFrame(body, fg_color="transparent")
-        ptz_row.pack(fill=tk.X, pady=(0, 4))
-        ctk.CTkLabel(ptz_row, text="Vel. PTZ", font=th.muted_font()).pack(side=tk.LEFT)
-        self._motion_ptz_speed = ctk.CTkSlider(
-            ptz_row, from_=0, to=4, number_of_steps=4, width=100,
-            command=lambda v: on_change("auto_zoom.ptz_speed", int(round(float(v)))),
-        )
-        self._motion_ptz_speed.set(float(motion.get("auto_zoom_ptz_speed", 2)))
-        self._motion_ptz_speed.pack(side=tk.RIGHT)
-
-        presets = ctk.CTkFrame(body, fg_color="transparent")
-        presets.pack(fill=tk.X, pady=(0, 4))
-        for label, key in (("Sensible", "sensitive"), ("Normal", "normal"), ("Estricto", "strict")):
-            ctk.CTkButton(
-                presets, text=label, width=72, height=26,
-                **th.chrome_button_kwargs(), font=th.small_font(),
-                command=lambda k=key: on_change("preset", k),
-            ).pack(side=tk.LEFT, padx=(0, 6))
-
-        btn_row = ctk.CTkFrame(body, fg_color="transparent")
-        btn_row.pack(fill=tk.X, pady=(0, 4))
-        ctk.CTkButton(
-            btn_row, text="Actualizar zonas", width=110, height=26,
-            **th.chrome_button_kwargs(), font=th.small_font(),
-            command=lambda: on_change("refresh_zones", True),
-        ).pack(side=tk.LEFT, padx=(0, 6))
-        ctk.CTkButton(
-            btn_row, text="Probar PTZ", width=90, height=26,
-            **th.chrome_button_kwargs(), font=th.small_font(),
-            command=lambda: on_change("test_ptz", True),
-        ).pack(side=tk.LEFT)
-
-        ctk.CTkLabel(
-            body, text="Rojo = movimiento · Azul = zonas MD",
-            font=ctk.CTkFont(size=9), text_color=th.TEXT_MUTED,
-        ).pack(anchor=tk.W, pady=(0, 4))
-
-        self._motion_advanced_open = False
-        self._motion_adv_btn = ctk.CTkButton(
-            body, text="Avanzado ▾", width=100, height=24,
-            **th.chrome_button_kwargs(), font=th.small_font(),
-            command=self._toggle_motion_advanced,
-        )
-        self._motion_adv_btn.pack(anchor=tk.W, pady=(0, 4))
-
-        self._motion_advanced = ctk.CTkFrame(body, fg_color="transparent")
-        adv = self._motion_advanced
-        self._motion_adv_vars = {}
-        for key, label, default in (
-            ("debug_fsm_overlay", "Debug FSM", False),
-            ("ignore_camera_md_disabled", "Ignorar MD off en cámara", False),
-            ("require_audio_gate", "Zoom solo con audio", False),
-            ("ignore_zones_outside_md", "Solo movimiento en zonas MD", False),
-            ("flash_alarm_border", "Borde alarma CGI", False),
-            ("privacy_mask_overlay", "Máscaras privacidad OSD", False),
-            ("heatmap.enabled", "Mapa de calor", False),
-            ("snapshot_on_motion.enabled", "Snapshot al movimiento", False),
-            ("auto_zoom.return_use_ptz_reset", "ptzReset al volver", True),
-            ("auto_zoom.return_use_zoom_out", "zoomOut al volver", True),
-        ):
-            var = tk.BooleanVar(value=bool(motion.get(key.replace(".", "_"), default)))
-            if "." in key:
-                parts = key.split(".")
-                nested = motion
-                for p in parts[:-1]:
-                    nested = nested.get(p, {}) if isinstance(nested, dict) else {}
-                var.set(bool(nested.get(parts[-1], default)) if isinstance(nested, dict) else default)
-            self._motion_adv_vars[key] = var
-            ctk.CTkSwitch(
-                adv, text=label, variable=var,
-                command=lambda k=key, v=var: on_change(k, v.get()),
-            ).pack(anchor=tk.W, pady=1)
-
-        ctk.CTkLabel(adv, text="Perfil", font=th.muted_font()).pack(anchor=tk.W, pady=(6, 0))
-        prof_row = ctk.CTkFrame(adv, fg_color="transparent")
-        prof_row.pack(fill=tk.X, pady=2)
-        self._motion_profile_menu = ctk.CTkOptionMenu(
-            prof_row, values=["(ninguno)"] + list(motion.get("profile_names", [])),
-            command=lambda v: on_change("active_profile", None if v == "(ninguno)" else v),
-        )
-        self._motion_profile_menu.set(motion.get("active_profile") or "(ninguno)")
-        self._motion_profile_menu.pack(side=tk.LEFT, fill=tk.X, expand=True)
-        ctk.CTkButton(
-            prof_row, text="Guardar", width=56, height=24, font=th.small_font(),
-            command=lambda: on_change("save_profile_prompt", True),
-        ).pack(side=tk.RIGHT, padx=(4, 0))
-        ctk.CTkButton(
-            prof_row, text="Borrar", width=56, height=24, font=th.small_font(),
-            **th.chrome_button_kwargs(danger=True),
-            command=lambda: on_change("delete_profile", self._motion_profile_menu.get()),
-        ).pack(side=tk.RIGHT, padx=(4, 0))
-
-        ctk.CTkLabel(adv, text="Detección", font=th.muted_font()).pack(anchor=tk.W, pady=(8, 0))
-        self._add_motion_slider(
-            adv, "Retardo activación (s)", "trigger_hold_sec", 0.0, 3.0, 30,
-            float(motion.get("trigger_hold_sec", 0.5)), on_change,
-        )
-        self._add_motion_slider(
-            adv, "Umbral movimiento", "trigger_level", 0, 100, 100,
-            float(motion.get("trigger_level", 15)), on_change,
-        )
-        self._add_motion_slider(
-            adv, "Zoom máx. digital", "max_digital", 1.0, 5.0, 40,
-            float(motion.get("auto_zoom_max_digital", 3.0)), on_change, key_prefix="auto_zoom.",
-        )
-
-        ctk.CTkLabel(adv, text="Overlay live", font=th.muted_font()).pack(anchor=tk.W, pady=(8, 0))
-        self._motion_live_style = ctk.CTkOptionMenu(
-            adv, values=["boxes", "filled", "contour", "crosshair"],
-            command=lambda v: on_change("live_overlay_style", v),
-        )
-        self._motion_live_style.set(str(motion.get("live_overlay_style", "boxes")))
-        self._motion_live_style.pack(fill=tk.X, pady=2)
-
-        ctk.CTkLabel(adv, text="Zonas MD fuente", font=th.muted_font()).pack(anchor=tk.W, pady=(8, 0))
-        self._motion_zones_source = ctk.CTkOptionMenu(
-            adv, values=["auto", "config", "config1", "config2"],
-            command=lambda v: on_change("zones_config_source", v),
-        )
-        self._motion_zones_source.set(str(motion.get("zones_config_source", "auto")))
-        self._motion_zones_source.pack(fill=tk.X, pady=2)
-
-        ctk.CTkLabel(adv, text="Carpeta snapshots", font=th.muted_font()).pack(anchor=tk.W, pady=(8, 0))
-        self._motion_snap_dir = ctk.CTkEntry(adv, placeholder_text="~/Pictures/foscam-motion")
-        self._motion_snap_dir.insert(0, str(motion.get("snapshot_dir", "~/Pictures/foscam-motion")))
-        self._motion_snap_dir.bind(
-            "<FocusOut>",
-            lambda e: on_change("snapshot_on_motion.dir", self._motion_snap_dir.get()),
-        )
-        self._motion_snap_dir.pack(fill=tk.X, pady=2)
-
-        self._add_motion_slider(
-            adv, "Heatmap decay (s)", "decay_sec", 30, 600, 57,
-            float(motion.get("heatmap_decay_sec", 120)), on_change, key_prefix="heatmap.",
-        )
-
-        self._motion_show_legend = tk.BooleanVar(value=bool(motion.get("show_legend", True)))
-        ctk.CTkSwitch(
-            adv, text="Mostrar leyenda", variable=self._motion_show_legend,
-            command=lambda: on_change("show_legend", self._motion_show_legend.get()),
-        ).pack(anchor=tk.W, pady=2)
-
-        self._on_motion_change = on_change
-
-    def _add_motion_slider(self, parent, label, key, vmin, vmax, steps, initial, on_change, key_prefix=""):
-        ctk.CTkLabel(parent, text=label, font=th.muted_font()).pack(anchor=tk.W)
-        full_key = f"{key_prefix}{key}" if key_prefix else key
-        slider = ctk.CTkSlider(
-            parent, from_=vmin, to=vmax, number_of_steps=max(1, steps),
-            command=lambda v, k=full_key: on_change(k, float(v) if isinstance(vmin, float) else int(round(float(v)))),
-        )
-        slider.set(initial)
-        slider.pack(fill=tk.X, pady=(2, 4))
-        attr = f"_motion_slider_{full_key.replace('.', '_')}"
-        setattr(self, attr, slider)
-
-    def _toggle_motion_advanced(self) -> None:
-        self._motion_advanced_open = not self._motion_advanced_open
-        if self._motion_advanced_open:
-            self._motion_advanced.pack(fill=tk.X, pady=(0, 4))
-            self._motion_adv_btn.configure(text="Avanzado ▴")
-        else:
-            self._motion_advanced.pack_forget()
-            self._motion_adv_btn.configure(text="Avanzado ▾")
+    def _build_help_panel(self):
+        self.help_overlay = self._make_overlay(framed=False)
+        self.help_panel = HelpPanel(self.help_overlay.body)
+        self.help_panel.pack(fill=tk.BOTH, expand=True)
+        self.help_overlay.hide()
 
     def set_motion_zoom_state(self, label: str) -> None:
         if hasattr(self, "_motion_zoom_state_var"):
             self._motion_zoom_state_var.set(f"Zoom: {label}")
+        self.indicator_strip.set_zoom_state(label)
 
     def set_motion_ptz_caps(self, has_ptz: bool, has_optical: bool) -> None:
         if not hasattr(self, "_motion_ptz_caps_var"):
@@ -850,46 +495,20 @@ class ViewerShell:
         if motion.get("active_profile"):
             self.set_motion_profile_names(motion.get("profile_names", []), motion.get("active_profile"))
 
-    def _build_floating_panels(self, params_display: str):
-        self.details_overlay = self._make_overlay(framed=False)
-        self.details_panel = ctk.CTkFrame(self.details_overlay.body, fg_color="transparent")
-        self.details_panel.pack(fill=tk.BOTH, expand=True)
-        self._details_inner = ctk.CTkFrame(self.details_panel, fg_color="transparent")
-        self._details_inner.pack(fill=tk.X, padx=16, pady=10)
-        self._params_label = ctk.CTkLabel(
-            self._details_inner, text=params_display, justify=tk.LEFT,
-            font=th.small_font(), text_color=th.TEXT_MUTED, wraplength=900,
-        )
-        self._params_label.pack(anchor=tk.W)
-        tech_row = ctk.CTkFrame(self._details_inner, fg_color="transparent")
-        tech_row.pack(anchor=tk.W, pady=(6, 0))
-        for var in (self.resolution_var, self.display_size_var, self.decode_backend_var, self.volume_var):
-            ctk.CTkLabel(
-                tech_row, textvariable=var, font=th.small_font(), text_color=th.TEXT_MUTED,
-            ).pack(side=tk.LEFT, padx=(0, 16))
-        self.details_overlay.hide()
-
-        self.help_overlay = self._make_overlay(framed=False)
-        self.help_panel = ctk.CTkFrame(self.help_overlay.body, fg_color="transparent")
-        self.help_panel.pack(fill=tk.BOTH, expand=True)
-        ctk.CTkLabel(
-            self.help_panel, text=HELP_TEXT, justify=tk.LEFT,
-            font=th.small_font(), text_color=th.TEXT_MUTED,
-        ).pack(anchor=tk.W, padx=16, pady=12)
-        self.help_overlay.hide()
-
     @property
     def hud_mode(self) -> str:
         return self._hud_mode
+
+    @property
+    def sidebar_tab(self) -> str:
+        return self._sidebar_tab
 
     def set_hud_mode(self, mode: str) -> None:
         if mode not in ("full", "minimal"):
             return
         self._hud_mode = mode
         if mode == "minimal":
-            self._details_open = False
             self._help_open = False
-            self.btn_details_toggle.configure(text="Detalles ▾")
             self.btn_help_toggle.configure(text="Ayuda ▾")
         self._apply_hud_layout()
 
@@ -923,31 +542,15 @@ class ViewerShell:
             self._sidebar_body.pack(fill=tk.BOTH, expand=True)
 
     def _update_hud_button(self) -> None:
-        if self._hud_mode == "minimal":
-            self.hud_btn.configure(text="H●", fg_color="transparent", border_color=th.ACCENT)
-            self.indicator_strip.hud_btn.configure(
-                text="H●", fg_color="transparent", border_color=th.ACCENT,
-            )
-        else:
-            self.hud_btn.configure(text="H", fg_color="transparent", border_color=th.TEXT_MUTED)
-            self.indicator_strip.hud_btn.configure(
-                text="H", fg_color="transparent", border_color=th.TEXT_MUTED,
-            )
+        accent = th.ACCENT if self._hud_mode == "minimal" else th.TEXT_MUTED
+        self.hud_btn.configure(border_color=accent, text_color=accent if self._hud_mode == "minimal" else th.TEXT)
+        self.indicator_strip.hud_btn.configure(
+            border_color=accent, text_color=accent if self._hud_mode == "minimal" else th.TEXT,
+        )
 
     def set_connection_state(self, state: str) -> None:
         self.status_pill.set_state(state)
         self.indicator_strip.status_pill.set_state(state)
-
-    def toggle_details(self) -> bool:
-        if self._hud_mode != "full":
-            return False
-        self._details_open = not self._details_open
-        if self._details_open:
-            self.btn_details_toggle.configure(text="Detalles ▴")
-        else:
-            self.btn_details_toggle.configure(text="Detalles ▾")
-        self.sync_overlays()
-        return self._details_open
 
     def toggle_help(self) -> bool:
         if self._hud_mode != "full":
@@ -974,7 +577,16 @@ class ViewerShell:
             self.fps_var.set(f"{fps:.1f} fps")
 
     def set_params_display(self, text: str) -> None:
-        self._params_label.configure(text=text)
+        if hasattr(self, "_params_label"):
+            self._params_label.configure(text=text)
+
+    def set_status_baseline(self, text: str) -> None:
+        if self._toast:
+            self._toast.set_baseline(text)
+
+    def set_status_toast(self, message: str, level: str = "info", ms: int = 3500) -> None:
+        if self._toast:
+            self._toast.show(message, level=level, ms=ms)
 
     def highlight_gate_preset(self, db: float) -> None:
         for preset_db, btn in getattr(self, "_preset_buttons", {}).items():
@@ -982,7 +594,7 @@ class ViewerShell:
                 btn.configure(fg_color=th.ACCENT_MUTED, border_color=th.ACCENT, text_color=th.TEXT)
             else:
                 btn.configure(
-                    fg_color="transparent", border_color=th.TEXT_MUTED, text_color=th.TEXT,
+                    fg_color=th.CHROME_BTN_BG, border_color=th.CHROME_BTN_BORDER, text_color=th.TEXT,
                 )
 
     def set_mute_button(self, muted: bool) -> None:
@@ -993,36 +605,39 @@ class ViewerShell:
             )
         else:
             self.mute_btn.configure(
-                text="Silenciar", fg_color="transparent",
-                border_color=th.TEXT_MUTED, border_width=1, text_color=th.TEXT,
+                text="Silenciar", fg_color=th.CHROME_BTN_BG,
+                border_color=th.CHROME_BTN_BORDER, border_width=1, text_color=th.TEXT,
             )
-
-    def _apply_gate_badge(self, badge, var, open_: Optional[bool]) -> None:
-        if open_ is None:
-            var.set("N/D")
-            badge.configure(text_color=th.TEXT_MUTED, fg_color="transparent")
-        elif open_:
-            var.set("ABIERTA")
-            badge.configure(text_color=th.GATE_OPEN, fg_color="transparent")
-        else:
-            var.set("CERRADA")
-            badge.configure(text_color=th.GATE_CLOSED, fg_color="transparent")
 
     def set_gate_state(self, open_: Optional[bool]) -> None:
         self._apply_gate_badge(self.gate_state_badge, self._gate_state_var, open_)
         self.indicator_strip.set_gate_state(open_)
 
-    def _apply_alarm_badge(self, badge, state: Optional[bool]) -> None:
-        if state is None:
-            badge.configure(text_color=th.TEXT_MUTED, fg_color="transparent")
-        elif state:
-            badge.configure(text_color=th.STATE_ALARM, fg_color="transparent")
+    def _apply_gate_badge(self, badge, var, open_: Optional[bool]) -> None:
+        if open_ is None:
+            var.set("N/D")
+            badge.set_kind("N/D", "neutral")
+        elif open_:
+            var.set("ABIERTA")
+            badge.set_kind("ABIERTA", "open")
         else:
-            badge.configure(text_color=th.STATE_OK, fg_color="transparent")
+            var.set("CERRADA")
+            badge.set_kind("CERRADA", "closed")
 
     def set_alarm_badge(self, state: Optional[bool]) -> None:
-        self._apply_alarm_badge(self.alarm_badge, state)
+        self._apply_alarm_badge(self.alarm_badge, self._camera_alarm_label_var, state)
         self.indicator_strip.set_alarm_badge(state)
+
+    def _apply_alarm_badge(self, badge, var, state: Optional[bool]) -> None:
+        if state is None:
+            var.set("N/D")
+            badge.set_kind("N/D", "neutral")
+        elif state:
+            var.set("ACTIVA")
+            badge.set_kind("ACTIVA", "alarm")
+        else:
+            var.set("OK")
+            badge.set_kind("OK", "ok")
 
     def show_reconnect_banner(self) -> None:
         self._sync_reconnect_geometry()
@@ -1052,7 +667,7 @@ class ViewerShell:
         return [
             *self._chrome_parts,
             self.sidebar,
-            self.details_overlay, self.help_overlay,
+            self.help_overlay,
             self.indicator_overlay,
             self.reconnect_overlay,
         ]

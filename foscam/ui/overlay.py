@@ -9,8 +9,11 @@ import customtkinter as ctk
 
 from foscam.ui import theme as th
 
-OVERLAY_IDLE_ALPHA = 0.62
 OVERLAY_HOVER_ALPHA = 0.94
+
+
+def _default_idle_alpha() -> float:
+    return th.overlay_idle_alpha()
 _HOVER_LEAVE_MS = 60
 
 
@@ -21,14 +24,14 @@ class OverlayWindow:
         self,
         master: tk.Misc,
         *,
-        idle_alpha: float = OVERLAY_IDLE_ALPHA,
+        idle_alpha: Optional[float] = None,
         hover_alpha: float = OVERLAY_HOVER_ALPHA,
         fg_color: Optional[str] = None,
         corner_radius: int = 12,
         framed: bool = True,
     ):
         self.master = master
-        self._idle_alpha = float(idle_alpha)
+        self._idle_alpha = float(idle_alpha if idle_alpha is not None else _default_idle_alpha())
         self._hover_alpha = float(hover_alpha)
         self._framed = framed
         self._hovered = False

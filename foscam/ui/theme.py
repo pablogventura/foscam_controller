@@ -5,15 +5,27 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 import customtkinter as ctk
+import tkinter as tk
+import tkinter.font as tkfont
 
 DEFAULT_UI_SCALE = 1.5
+DEFAULT_OVERLAY_IDLE_ALPHA = 0.78
 _UI_SCALE = DEFAULT_UI_SCALE
+_overlay_idle_alpha = DEFAULT_OVERLAY_IDLE_ALPHA
 
 SIDEBAR_WIDTH_BASE = 300
 SIDEBAR_COLLAPSED_WIDTH_BASE = 56
 AUDIO_METER_CANVAS_W_BASE = 260
 AUDIO_METER_CANVAS_H_BASE = 16
 INDICATOR_STRIP_METER_W_BASE = 200
+
+SPACE_XS = 4
+SPACE_S = 8
+SPACE_M = 12
+SPACE_L = 16
+RADIUS_SM = 6
+RADIUS_MD = 10
+RADIUS_LG = 12
 
 BG_APP = "#0f1117"
 BG_VIDEO = "#000000"
@@ -34,8 +46,8 @@ ACCENT_SOFT = "#1e8a80"
 
 TEXT = "#f0f2f5"
 TEXT_MUTED = "#b8c0d0"
-TEXT_GHOST = "#3a4254"
-TEXT_GHOST_MUTED = "#2a3040"
+TEXT_GHOST = "#6a7284"
+TEXT_GHOST_MUTED = "#4a5264"
 
 STATE_LIVE = "#4ade80"
 STATE_ALARM = "#fbbf24"
@@ -51,9 +63,47 @@ DANGER = STATE_MUTED
 VU_TRACK = "#1c2230"
 VU_FILL = ACCENT
 
+BADGE_NEUTRAL_BG = "#2d3648"
+BADGE_OPEN_BG = "#1a3d3a"
+BADGE_CLOSED_BG = "#2a2e38"
+BADGE_ALARM_BG = "#3d3420"
+BADGE_OK_BG = "#252830"
+
+_FONT_FAMILIES = ("Inter", "Noto Sans", "DejaVu Sans", "Segoe UI", "sans-serif")
+
+
+def _pick_font_family() -> str:
+    try:
+        families = set(tkfont.families())
+        for name in _FONT_FAMILIES:
+            if name in families:
+                return name
+    except (tk.TclError, RuntimeError):
+        pass
+    return "DejaVu Sans"
+
+
+_FONT_FAMILY: Optional[str] = None
+
+
+def font_family() -> str:
+    global _FONT_FAMILY
+    if _FONT_FAMILY is None:
+        _FONT_FAMILY = _pick_font_family()
+    return _FONT_FAMILY
+
 
 def get_ui_scale() -> float:
     return _UI_SCALE
+
+
+def set_overlay_idle_alpha(alpha: float) -> None:
+    global _overlay_idle_alpha
+    _overlay_idle_alpha = max(0.5, min(1.0, float(alpha)))
+
+
+def overlay_idle_alpha() -> float:
+    return _overlay_idle_alpha
 
 
 def sidebar_width() -> int:
@@ -78,7 +128,7 @@ def indicator_meter_size() -> Tuple[int, int]:
     )
 
 
-def overlay_panel_kwargs(*, corner_radius: int = 12) -> dict:
+def overlay_panel_kwargs(*, corner_radius: int = RADIUS_LG) -> dict:
     return {
         "fg_color": OVERLAY_BG,
         "border_width": 1,
@@ -87,7 +137,7 @@ def overlay_panel_kwargs(*, corner_radius: int = 12) -> dict:
     }
 
 
-def chrome_panel_kwargs(*, corner_radius: int = 10) -> dict:
+def chrome_panel_kwargs(*, corner_radius: int = RADIUS_MD) -> dict:
     """Panel legible sobre vídeo negro (toolbar, footer, pills)."""
     return {
         "fg_color": CHROME_BG,
@@ -115,8 +165,7 @@ def chrome_button_kwargs(*, accent: bool = False, danger: bool = False) -> dict:
 
 
 def overlay_alpha_idle() -> float:
-    from foscam.ui.overlay import OVERLAY_IDLE_ALPHA
-    return OVERLAY_IDLE_ALPHA
+    return overlay_idle_alpha()
 
 
 def overlay_alpha_hover() -> float:
@@ -140,11 +189,13 @@ def theme_json_path() -> Path:
         return Path(path)
 
 
-def apply_theme(ui_scale: Optional[float] = None) -> float:
+def apply_theme(ui_scale: Optional[float] = None, overlay_opacity: Optional[float] = None) -> float:
     global _UI_SCALE
     scale = float(ui_scale if ui_scale is not None else DEFAULT_UI_SCALE)
     scale = max(0.75, min(3.0, scale))
     _UI_SCALE = scale
+    if overlay_opacity is not None:
+        set_overlay_idle_alpha(float(overlay_opacity))
 
     ctk.set_appearance_mode("dark")
     try:
@@ -162,20 +213,40 @@ def apply_theme(ui_scale: Optional[float] = None) -> float:
 
 
 def _font(size: int, weight: str = "normal") -> ctk.CTkFont:
-    return ctk.CTkFont(size=max(9, int(size * _UI_SCALE)), weight=weight)
+    return ctk.CTkFont(
+        family=font_family(),
+        size=max(9, int(size * _UI_SCALE)),
+        weight=weight,
+    )
+
+
+def caption_font():
+    return _font(10)
+
+
+def body_font():
+    return _font(11)
 
 
 def section_font():
     return _font(11, "bold")
 
 
+def heading_font():
+    return _font(14, "bold")
+
+
 def title_font():
     return _font(18, "bold")
 
 
+def display_font():
+    return _font(20, "bold")
+
+
 def muted_font():
-    return _font(11)
+    return body_font()
 
 
 def small_font():
-    return _font(10)
+    return caption_font()

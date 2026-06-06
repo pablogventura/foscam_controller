@@ -113,7 +113,7 @@ def _load_viewer_prefs():
 
 def _save_viewer_prefs(
     volume, audio_gate_db, geometry=None, muted=None, volume_before_mute=None, ui_scale=None,
-    hud_mode=None, sidebar_collapsed=None,
+    hud_mode=None, sidebar_collapsed=None, sidebar_tab=None,
 ):
     try:
         VIEWER_PREFS_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -133,6 +133,8 @@ def _save_viewer_prefs(
             data["hud_mode"] = str(hud_mode)
         if sidebar_collapsed is not None:
             data["sidebar_collapsed"] = bool(sidebar_collapsed)
+        if sidebar_tab is not None:
+            data["sidebar_tab"] = str(sidebar_tab)
         try:
             if VIEWER_PREFS_PATH.is_file():
                 with open(VIEWER_PREFS_PATH, encoding="utf-8") as f:
@@ -215,6 +217,9 @@ class FoscamViewer:
         if self._hud_mode not in ("full", "minimal"):
             self._hud_mode = "full"
         self._sidebar_collapsed = bool(prefs.get("sidebar_collapsed", False))
+        self._sidebar_tab = str(prefs.get("sidebar_tab", "monitor"))
+        if self._sidebar_tab not in ("monitor", "audio", "motion", "advanced"):
+            self._sidebar_tab = "monitor"
         self._video_photo = None
         self._last_image_size = None
         self._display_frame_count = 0
@@ -380,12 +385,17 @@ class FoscamViewer:
             on_gate_change=self._on_gate_slider,
             on_gate_preset=self._apply_gate_preset,
             on_display_resize=self._on_display_resize,
-            on_toggle_details=self._toggle_details_panel,
             on_toggle_help=self._toggle_help_panel,
             on_toggle_hud=self._toggle_hud,
             on_toggle_sidebar=self._toggle_sidebar_collapsed,
             motion=self._motion_ui_dict(),
             on_motion_change=self._on_motion_setting,
+            sidebar_tab=self._sidebar_tab,
+            on_tab_change=self._on_sidebar_tab_change,
+            on_ptz_move=self._ptz_move,
+            on_ptz_stop=self._ptz_stop,
+            on_ptz_reset=self._ptz_reset,
+            on_ptz_toast=self._ptz_pad_toast,
         )
         self.ui.set_hud_mode(self._hud_mode)
         if self._sidebar_collapsed:
@@ -434,6 +444,15 @@ class FoscamViewer:
 
     def _set_status_short(self, text: str) -> None:
         self.status_var.set(text)
+        if hasattr(self.ui, "set_status_baseline"):
+            self.ui.set_status_baseline(text)
+
+    def _on_sidebar_tab_change(self, tab_id: str) -> None:
+        self._sidebar_tab = tab_id
+        self._schedule_save_prefs()
+
+    def _ptz_pad_toast(self, label: str) -> None:
+        self.ui.set_status_toast(f"PTZ: {label}", ms=1500)
 
     def _update_technical_details(self) -> None:
         parts = [self._build_params_display()]
@@ -464,9 +483,6 @@ class FoscamViewer:
         if self.is_streaming and self._display_fps > 0:
             parts.append(f"Display FPS: {self._display_fps:.1f}")
         self.ui.set_params_display("\n".join(parts))
-
-    def _toggle_details_panel(self) -> None:
-        self.ui.toggle_details()
 
     def _toggle_help_panel(self) -> None:
         self.ui.toggle_help()
@@ -538,6 +554,7 @@ class FoscamViewer:
             ui_scale=self.ui_scale,
             hud_mode=self._hud_mode,
             sidebar_collapsed=self._sidebar_collapsed,
+            sidebar_tab=self._sidebar_tab,
         )
         save_motion_to_prefs(VIEWER_PREFS_PATH, self.motion_settings)
 
@@ -990,6 +1007,7 @@ class FoscamViewer:
             self._refresh_motion_zones(force=True)
             return
         if key == "test_ptz":
+            self.ui.set_status_toast("Probando PTZ…", ms=2500)
             self._test_ptz_capabilities()
             return
         if key == "save_profile_prompt":
@@ -1107,6 +1125,12 @@ class FoscamViewer:
             ts = time.strftime("%Y%m%d_%H%M%S")
             path = dest / f"motion_{self.camera_ip}_{ts}.jpg"
             cv2.imwrite(str(path), frame)
+            self.root.after(
+                0,
+                lambda p=path: self.ui.set_status_toast(
+                    f"Snapshot guardado: {p.name}", level="success",
+                ),
+            )
         except Exception:
             pass
 
@@ -2319,7 +2343,7 @@ class FoscamViewer:
             # Save frame
             cv2.imwrite(filename, self.current_frame)
             self._set_status_short(f"Captura guardada: {filename}")
-            messagebox.showinfo("Listo", f"Captura guardada en:\n{filename}")
+            self.ui.set_status_toast(f"Captura: {filename}", level="success")
             
         except Exception as e:
             messagebox.showerror("Error", f"No se pudo guardar la captura:\n{str(e)}")
@@ -2514,7 +2538,14 @@ Sin ellos se usa ffplay en subproceso (sin sync perfecto).
             print(f"Error leyendo --motion-config: {e}", file=sys.stderr)
             sys.exit(1)
 
-    ui_theme.apply_theme(float(ui_scale))
+    overlay_opacity = None
+    try:
+        if "overlay_opacity" in prefs:
+            overlay_opacity = float(prefs["overlay_opacity"])
+    except (TypeError, ValueError):
+        overlay_opacity = None
+
+    ui_theme.apply_theme(float(ui_scale), overlay_opacity=overlay_opacity)
     root = ctk.CTk()
     app = FoscamViewer(
         root, args.ip.strip(), args.port, args.user, args.password,
