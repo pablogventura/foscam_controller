@@ -42,7 +42,9 @@ class ViewerShell:
         self._on_panel_moved: Optional[Callable[[str, int, int], None]] = None
         self._toast: Optional[StatusToast] = None
         self._toolbar_pinned: Optional[tuple[int, int]] = None
+        self._sidebar_pinned: Optional[tuple[int, int]] = None
         self._place_drag_start: Optional[tuple[int, int, int, int]] = None
+        self._place_drag_pin_attr: Optional[str] = None
 
     def build(
         self,
@@ -234,14 +236,15 @@ class ViewerShell:
 
             self._show_chrome()
             self._sync_toolbar_place()
-            self._sync_sidebar_geometry(rx, ry, rw, rh)
+            self._sync_sidebar_place()
             self.indicator_overlay.hide()
             self._sync_help_geometry(rx, ry, rw, rh, ft_h)
         else:
             self._hide_chrome()
             if hasattr(self, "toolbar"):
                 self.toolbar.place_forget()
-            self.sidebar.hide()
+            if hasattr(self, "sidebar"):
+                self.sidebar.place_forget()
             self.help_overlay.hide()
             self._sync_indicator_geometry(rx, ry, rw, rh)
 
@@ -257,8 +260,15 @@ class ViewerShell:
     def _clamp_video_pos(self, x: int, y: int, widget: ctk.CTkFrame) -> tuple[int, int]:
         vw, vh = self._video_box()
         widget.update_idletasks()
-        ww = max(1, widget.winfo_reqwidth())
-        wh = max(1, widget.winfo_reqheight())
+        try:
+            ww = int(widget.cget("width"))
+            wh = int(widget.cget("height"))
+        except (tk.TclError, ValueError, TypeError):
+            ww, wh = 0, 0
+        if ww <= 1:
+            ww = max(1, widget.winfo_reqwidth())
+        if wh <= 1:
+            wh = max(1, widget.winfo_reqheight())
         return (
             max(0, min(int(x), max(0, vw - ww))),
             max(0, min(int(y), max(0, vh - wh))),
@@ -269,27 +279,33 @@ class ViewerShell:
         widget: ctk.CTkFrame,
         *,
         drag_widgets,
+        pin_attr: str,
         on_moved: Optional[Callable[[int, int], None]] = None,
     ) -> None:
         def start(event) -> None:
             self._place_drag_start = (
                 event.x_root, event.y_root, widget.winfo_x(), widget.winfo_y(),
             )
+            self._place_drag_pin_attr = pin_attr
 
         def motion(event) -> None:
-            if self._place_drag_start is None:
+            if self._place_drag_start is None or self._place_drag_pin_attr != pin_attr:
                 return
             sx, sy, ox, oy = self._place_drag_start
             nx, ny = self._clamp_video_pos(
                 ox + event.x_root - sx, oy + event.y_root - sy, widget,
             )
             widget.place(x=nx, y=ny, anchor=tk.NW)
-            self._toolbar_pinned = (nx, ny)
+            setattr(self, pin_attr, (nx, ny))
 
         def end(_event) -> None:
+            if self._place_drag_pin_attr != pin_attr:
+                return
             self._place_drag_start = None
-            if self._toolbar_pinned and on_moved:
-                on_moved(self._toolbar_pinned[0], self._toolbar_pinned[1])
+            self._place_drag_pin_attr = None
+            pos = getattr(self, pin_attr, None)
+            if pos and on_moved:
+                on_moved(pos[0], pos[1])
 
         for w in drag_widgets:
             w.bind("<ButtonPress-1>", start, add="+")
@@ -308,25 +324,28 @@ class ViewerShell:
         self.toolbar.place(x=x, y=y, anchor=tk.NW)
         self.toolbar.lift()
 
-    def _sync_sidebar_geometry(
-        self, rx: int, ry: int, rw: int, rh: int,
-    ) -> None:
+    def _sync_sidebar_place(self) -> None:
+        if not hasattr(self, "sidebar"):
+            return
+        vw, vh = self._video_box()
         m = self._margin
         w = th.sidebar_collapsed_width() if self._sidebar_collapsed else th.sidebar_width()
-        side_h = max(120, rh - 2 * m)
-        if self.sidebar.pinned_rel:
-            rel_x, rel_y = self.sidebar.pinned_rel
-            max_x = max(m, rw - w - m)
-            rel_x = max(m, min(int(rel_x), max_x))
-            rel_y = max(m, min(int(rel_y), max(m, rh - side_h - m)))
-            self.sidebar.set_pinned_rel(rel_x, rel_y)
+        side_h = max(120, vh - 2 * m)
+        if self._sidebar_pinned:
+            x, y = self._sidebar_pinned
         else:
-            rel_x = max(m, rw - w - m)
-            rel_y = m
-        self.sidebar.place_relative(rel_x, rel_y, w, side_h)
-        self.sidebar.show()
+            x = max(m, vw - w - m)
+            y = m
+        x = max(0, min(int(x), max(0, vw - w)))
+        y = max(0, min(int(y), max(0, vh - side_h)))
+        if self._sidebar_pinned:
+            self._sidebar_pinned = (x, y)
+        self.sidebar.configure(width=w, height=side_h)
+        self.sidebar.place(x=x, y=y, anchor=tk.NW)
+        self.sidebar.lift()
         self._update_sidebar_inner()
-        self.sidebar_toggle_btn.configure(text="«" if not self._sidebar_collapsed else "»")
+        if hasattr(self, "sidebar_toggle_btn"):
+            self.sidebar_toggle_btn.configure(text="«" if not self._sidebar_collapsed else "»")
 
     def _sync_indicator_geometry(self, rx: int, ry: int, rw: int, rh: int) -> None:
         m = self._margin
@@ -447,6 +466,7 @@ class ViewerShell:
         self._enable_place_drag(
             self.toolbar,
             drag_widgets=(self._toolbar_drag_handle, titles),
+            pin_attr="_toolbar_pinned",
             on_moved=lambda x, y: self._panel_moved("toolbar", x, y),
         )
 
@@ -482,10 +502,12 @@ class ViewerShell:
         on_ptz_move=None, on_ptz_stop=None, on_ptz_reset=None, on_ptz_toast=None,
         sidebar_pos=None,
     ):
-        self.sidebar = self._make_overlay(framed=True)
-        panel = self.sidebar.body
+        host = self.video_label
+        self.sidebar = self._register_chrome(
+            ctk.CTkFrame(host, **th.transparent_chrome_panel_kwargs(corner_radius=12)),
+        )
         SidebarBuilder(self).build(
-            panel,
+            self.sidebar,
             vol=vol,
             gate_db=gate_db,
             gate_min=gate_min,
@@ -505,13 +527,17 @@ class ViewerShell:
             on_ptz_toast=on_ptz_toast,
         )
         if sidebar_pos and len(sidebar_pos) >= 2:
-            self.sidebar.set_pinned_rel(int(sidebar_pos[0]), int(sidebar_pos[1]))
-        if hasattr(self, "_sidebar_drag_handle"):
-            self.sidebar.enable_drag(
-                self._sidebar_drag_handle,
-                on_moved=lambda x, y: self._panel_moved("sidebar", x, y),
-            )
-        self.sidebar.register_widget(panel)
+            self._sidebar_pinned = (int(sidebar_pos[0]), int(sidebar_pos[1]))
+        drag_widgets = [self._sidebar_drag_handle]
+        header = getattr(self, "_sidebar_header", None)
+        if header is not None:
+            drag_widgets.append(header)
+        self._enable_place_drag(
+            self.sidebar,
+            drag_widgets=tuple(drag_widgets),
+            pin_attr="_sidebar_pinned",
+            on_moved=lambda x, y: self._panel_moved("sidebar", x, y),
+        )
 
     def _handle_tab_change(self, tab_id: str) -> None:
         self._sidebar_tab = tab_id
@@ -757,24 +783,20 @@ class ViewerShell:
         return self._sidebar_collapsed
 
     def get_panel_positions(self) -> dict:
-        tb = self._toolbar_pinned
-        sb = self.sidebar.pinned_rel if hasattr(self, "sidebar") else None
         return {
-            "toolbar_pos": list(tb) if tb else None,
-            "sidebar_pos": list(sb) if sb else None,
+            "toolbar_pos": list(self._toolbar_pinned) if self._toolbar_pinned else None,
+            "sidebar_pos": list(self._sidebar_pinned) if self._sidebar_pinned else None,
         }
 
     def reset_panel_positions(self) -> None:
         self._toolbar_pinned = None
-        if hasattr(self, "sidebar"):
-            self.sidebar.clear_pinned()
+        self._sidebar_pinned = None
         self.sync_overlays()
 
     @property
     def chrome_for_fullscreen(self) -> list:
         return [
             *self._chrome_parts,
-            self.sidebar,
             self.help_overlay,
             self.indicator_overlay,
             self.reconnect_overlay,
