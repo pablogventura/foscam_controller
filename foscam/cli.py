@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 CLI unificado para gestionar cámaras Foscam.
-Comandos: discover, config, apply, view, console.
+Comandos: discover, config, apply, view, console, talk.
 """
 
 import argparse
@@ -100,9 +100,25 @@ def cmd_console(args) -> None:
     console_main()
 
 
+def cmd_talk(args) -> None:
+    from foscam.talk import TalkError, talk_file
+    try:
+        frames = talk_file(
+            host=args.ip,
+            user=args.user,
+            password=args.password,
+            path=args.file,
+            port=getattr(args, "port", 88),
+        )
+    except TalkError as exc:
+        print("Error de talk: %s" % exc, file=sys.stderr)
+        sys.exit(1)
+    print("Audio enviado (%s paquetes)." % frames)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Gestionar cámaras Foscam: descubrir, configurar, ver stream, consola CGI.",
+        description="Gestionar cámaras Foscam: descubrir, configurar, ver stream, consola CGI, talk.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Ejemplos:
@@ -112,6 +128,7 @@ Ejemplos:
   %(prog)s apply --ip 192.168.1.7 --user admin --password xxx --file cam.json --dry-run
   %(prog)s view --ip 192.168.1.6 --user admin --password xxx
   %(prog)s console --ip 192.168.1.6 --user admin --password xxx
+  %(prog)s talk --ip 192.168.1.6 --user admin --password xxx --file beep.wav
         """,
     )
     subparsers = parser.add_subparsers(dest="command", help="Comando")
@@ -195,6 +212,14 @@ Ejemplos:
     p_console.add_argument("--password", required=True, help="Contraseña")
     p_console.add_argument("--port", type=int, default=88, help="Puerto (default: 88)")
     p_console.set_defaults(func=cmd_console)
+
+    p_talk = subparsers.add_parser("talk", help="Enviar un archivo de audio al parlante")
+    p_talk.add_argument("--ip", required=True, help="IP de la cámara")
+    p_talk.add_argument("--user", required=True, help="Usuario")
+    p_talk.add_argument("--password", required=True, help="Contraseña")
+    p_talk.add_argument("--port", type=int, default=88, help="Puerto media/CGI (default: 88)")
+    p_talk.add_argument("--file", required=True, help="WAV o audio convertible a PCM 8 kHz mono")
+    p_talk.set_defaults(func=cmd_talk)
 
     args = parser.parse_args()
     if not args.command:
