@@ -61,6 +61,7 @@ from foscam.display_pacing import (
     cap_display_size,
     motion_analysis_needed,
     next_display_delay_ms,
+    should_reconnect_after_read_failures,
     should_run_motion_analysis,
     visual_overlays_needed,
 )
@@ -294,6 +295,8 @@ class FoscamViewer:
         self._display_prep_thread.start()
         self.video_thread = None
         self.audio_thread = None
+        self._stream_reconnect_lock = threading.Lock()
+        self._stream_reconnect_pending = False
         self.current_frame = None
         # Modo PyAV: un solo contenedor para vídeo+audio (sync). None si usamos OpenCV+ffplay
         self._av_container = None
@@ -1675,12 +1678,12 @@ class FoscamViewer:
         # Caps entre comillas para que la coma no rompa el parser
         pipelines = [
             (
-                f'uridecodebin uri={uri_safe} ! queue ! videoconvert ! "video/x-raw,format=BGR" ! appsink drop=1 max-buffers=2'
+                f'uridecodebin uri={uri_safe} ! queue ! videoconvert ! "video/x-raw,format=BGR" ! appsink drop=1 max-buffers=4'
             ),
             (
-                f'rtspsrc location={uri_safe} protocols=tcp latency=0 ! '
+                f'rtspsrc location={uri_safe} protocols=tcp latency=150 retry=5 ! '
                 'rtph264depay ! h264parse ! nvh264dec ! capsfilter caps="video/x-raw,format=NV12" ! '
-                'videoconvert ! "video/x-raw,format=BGR" ! appsink drop=1 max-buffers=2'
+                'videoconvert ! "video/x-raw,format=BGR" ! appsink drop=1 max-buffers=4'
             ),
         ]
         for pipeline in pipelines:
@@ -2015,6 +2018,8 @@ class FoscamViewer:
                 except Exception:
                     pass
             self._av_container = None
+            if self.is_streaming and not self._shutting_down:
+                self._request_stream_reconnect()
     
     def _audio_playback_thread(self):
         """Reproduce audio RTSP con ffplay (-volume; puerta vía filtro agate)."""
@@ -2080,12 +2085,50 @@ class FoscamViewer:
                     flush=True,
                 )
 
+    def _release_opencv_pipeline(self) -> None:
+        """Suelta VideoCapture y sidecar de audio (no join del hilo lector)."""
+        cap = self.cap
+        self.cap = None
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception:
+                pass
+        if getattr(self, "_use_pyav_audio_sidecar", False):
+            self._stop_pyav_audio_sidecar()
+        self._terminate_audio_process()
+        self._stop_sounddevice_stream()
+
+    def _request_stream_reconnect(self) -> None:
+        """Reabre RTSP tras un corte real; evita reconectar en cada read vacio."""
+        if not self.is_streaming or self._shutting_down:
+            return
+        with self._stream_reconnect_lock:
+            if self._stream_reconnect_pending:
+                return
+            self._stream_reconnect_pending = True
+        try:
+            self.root.after(0, lambda: self._set_connection_state("reconnecting"))
+            self.root.after(0, lambda: self._set_status_short(
+                "Stream interrumpido, reconectando...",
+            ))
+            self._release_opencv_pipeline()
+            time.sleep(1.0)
+            if self.is_streaming and not self._shutting_down:
+                self._start_stream()
+        finally:
+            self._stream_reconnect_pending = False
+
     def _video_reader_thread(self):
-        """Thread to continuously read frames from RTSP stream."""
+        """Lee frames RTSP; reconecta solo tras varios read vacios seguidos."""
+        fail_count = 0
+        first_fail_monotonic = None
         while self.is_streaming and self.cap is not None:
             try:
                 ret, frame = self.cap.read()
                 if ret and frame is not None:
+                    fail_count = 0
+                    first_fail_monotonic = None
                     self._tick_decode_fps()
                     try:
                         self.frame_queue.put_nowait(frame)
@@ -2095,23 +2138,28 @@ class FoscamViewer:
                             self.frame_queue.put_nowait(frame)
                         except queue.Empty:
                             pass
-                else:
-                    # Stream ended or error
-                    if self.is_streaming:
-                        self.root.after(0, lambda: self._set_connection_state("reconnecting"))
-                        self.root.after(0, lambda: self._set_status_short(
-                            "Stream interrumpido, reconectando…",
-                        ))
-                        time.sleep(2)
-                        # Try to reconnect
-                        if self.is_streaming:
-                            self._start_stream()
-                        break
+                    continue
+                fail_count += 1
+                if first_fail_monotonic is None:
+                    first_fail_monotonic = time.monotonic()
+                elapsed = time.monotonic() - first_fail_monotonic
+                if should_reconnect_after_read_failures(fail_count, elapsed):
+                    self._request_stream_reconnect()
+                    break
+                time.sleep(0.05)
             except Exception as e:
-                if self.is_streaming:
-                    self.root.after(0, lambda: self._set_connection_state("reconnecting"))
-                    self.root.after(0, lambda err=str(e): self._set_status_short(f"Stream error: {err}"))
-                time.sleep(1)
+                fail_count += 1
+                if first_fail_monotonic is None:
+                    first_fail_monotonic = time.monotonic()
+                elapsed = time.monotonic() - first_fail_monotonic
+                if should_reconnect_after_read_failures(fail_count, elapsed):
+                    if self.is_streaming:
+                        self.root.after(0, lambda err=str(e): self._set_status_short(
+                            f"Stream error: {err}",
+                        ))
+                    self._request_stream_reconnect()
+                    break
+                time.sleep(0.05)
                 if not self.is_streaming:
                     break
     

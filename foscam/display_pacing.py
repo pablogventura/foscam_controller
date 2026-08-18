@@ -10,6 +10,8 @@ OVERLAY_EVERY_N_FRAMES = 1
 MOTION_ANALYSIS_EVERY_N_FRAMES = 6
 MOTION_ANALYSIS_MIN_INTERVAL_SEC = 0.15
 READER_QUEUE_FULL_SLEEP_SEC = 0.003
+VIDEO_READ_FAIL_RECONNECT_COUNT = 10
+VIDEO_READ_FAIL_RECONNECT_SEC = 2.0
 
 
 def cap_display_size(
@@ -64,6 +66,18 @@ def should_run_motion_analysis(
     if frame_index % every_n_frames == 0:
         return True
     return (now_monotonic - last_analysis_monotonic) >= min_interval_sec
+
+
+def should_reconnect_after_read_failures(
+    fail_count: int,
+    elapsed_sec: float,
+    min_fails: int = VIDEO_READ_FAIL_RECONNECT_COUNT,
+    min_sec: float = VIDEO_READ_FAIL_RECONNECT_SEC,
+) -> bool:
+    """True si el lector OpenCV debe reconectar (no en un solo read vacio)."""
+    if fail_count < min_fails:
+        return False
+    return elapsed_sec >= min_sec
 
 
 def visual_overlays_needed(

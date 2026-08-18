@@ -9,6 +9,7 @@ from foscam.display_pacing import (
     cap_display_size,
     motion_analysis_needed,
     next_display_delay_ms,
+    should_reconnect_after_read_failures,
     should_run_motion_analysis,
     visual_overlays_needed,
 )
@@ -117,3 +118,10 @@ def test_visual_overlays_needed_alarm_border():
         alarm_active=False,
         debug_fsm_overlay=False,
     ) is False
+
+
+def test_should_reconnect_ignores_a_single_empty_read():
+    assert should_reconnect_after_read_failures(1, 0.0) is False
+    assert should_reconnect_after_read_failures(9, 5.0) is False
+    assert should_reconnect_after_read_failures(10, 1.0) is False
+    assert should_reconnect_after_read_failures(10, 2.0) is True
