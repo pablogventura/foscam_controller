@@ -1,11 +1,11 @@
-# AGENTS.md — foscam-controller
+# AGENTS.md - foscam-controller
 
 Guía mínima para agentes de código. Detalle de usuario en [README.md](README.md).
 
 ## Stack
 
 - **Python** ≥3.7, empaquetado con **setuptools** (`pyproject.toml`)
-- **CLI**: `argparse` → entry point `foscam` (`foscam/cli.py`)
+- **CLI**: `argparse` -> entry point `foscam` (`foscam/cli.py`)
 - **HTTP/CGI**: `requests` (`foscam/client.py`)
 - **Visor**: `customtkinter` + `opencv-python` + `Pillow` + hilos (`foscam/viewer.py`)
 - **Audio/stream**: `av` (PyAV), `sounddevice`; opcional `ffplay` (FFmpeg)
@@ -27,6 +27,7 @@ Guía mínima para agentes de código. Detalle de usuario en [README.md](README.
 | Aplicar config | `foscam apply --ip IP --user U --password P --file cam.json [--dry-run]` |
 | Visor | `foscam view --ip IP --user U --password P` |
 | Consola CGI | `foscam console --ip IP --user U --password P` |
+| Talk (parlante) | `foscam talk --ip IP --user U --password P --file beep.wav` |
 | Sin entry point | `python -m foscam <subcomando>` |
 | Publicar PyPI | `./scripts/publish_to_pypi.sh` |
 
@@ -36,7 +37,7 @@ Guía mínima para agentes de código. Detalle de usuario en [README.md](README.
 
 ```
 foscam/
-  cli.py           # subcomandos discover|config|apply|view|console
+  cli.py           # subcomandos discover|config|apply|view|console|talk
   client.py        # FoscamClient (CGI HTTP)
   discover.py      # escaneo red
   config_io.py     # backup/restore JSON de cámara
@@ -45,6 +46,9 @@ foscam/
   motion.py        # detección, overlays, auto-zoom, settings
   audio_gate.py    # puerta de ruido en vivo
   cgi_console.py   # REPL comandos CGI
+  talk_protocol.py # STUN, wrap a1/a2, FOSC, chunks PCM (puro)
+  talk_crypto.py   # RSA cmd 600 + AES-128-CBC
+  talk.py          # sesion TCP talk --file
   ui/              # shell CustomTkinter (theme, widgets, overlay)
 tests/             # pytest; marker `integration` para ffplay
 scripts/           # utilidades (publish, probes)
@@ -52,6 +56,14 @@ scripts/           # utilidades (publish, probes)
 ```
 
 Prefs del visor: `~/.config/foscam-controller/viewer.json`.
+
+Guias: [docs/README.md](docs/README.md).
+
+FTP / alarmas: [docs/ftp-alarms.md](docs/ftp-alarms.md). **No** usar `testFtpServer` como criterio de exito (suele fallar con el path de alarma OK).
+
+Talk / parlante: [docs/talk.md](docs/talk.md). El TCP 88 en claro no basta; hace falta RSA cmd 600 + AES-CBC. La sirena CGI no es talk. `_IVO` / `getPortInfo.mediaPort` no dan el UDP ICE de la app; en LAN alcanza el TCP media cifrado.
+
+RTSP / visor / OpenDeck: [docs/rtsp.md](docs/rtsp.md). No reconectar al primer `read()` vacio. `videoSub` HEVC no combina con ffplay `nobuffer`/`framedrop`. Pocas sesiones RTSP a la vez.
 
 ## Convenciones
 
@@ -67,7 +79,8 @@ Prefs del visor: `~/.config/foscam-controller/viewer.json`.
 - Ubicación: `tests/test_*.py`
 - CI corre solo unitarios (`not integration`)
 - Integración audio: `test_audio_gate_integration.py` (necesita `ffplay`)
-- Lógica de pacing: `tests/test_viewer_display.py` — preferir tests de funciones puras
+- Lógica de pacing: `tests/test_viewer_display.py` - preferir tests de funciones puras
+- Talk: `tests/test_talk_protocol.py` (STUN, wrap, FOSC, AES; sin red)
 - Cobertura mínima explícita: no detectada; añadir tests solo si cubren comportamiento real
 
 ## Qué NO hacer
@@ -87,6 +100,10 @@ Prefs del visor: `~/.config/foscam-controller/viewer.json`.
 
 ## Learned Patterns
 
-- Lógica testeable del visor → funciones puras en módulo aparte (`display_pacing.py`)
+- Lógica testeable del visor: funciones puras en módulo aparte (`display_pacing.py`)
 - Hilos del visor: lector RTSP, prep display, Tk solo pinta
-- GPU NVIDIA: auto si `nvh264dec` disponible; vídeo OpenCV, audio sidecar PyAV
+- GPU NVIDIA: auto si `nvh264dec` disponible; video OpenCV, audio sidecar PyAV (dos RTSP)
+- Visor: reconectar RTSP solo tras varios `read()` vacios; soltar pipeline antes de reabrir (`display_pacing.py`)
+- FTP alarmas: `testFtpServer` CGI engaña; validar con archivos/`OK UPLOAD` (ver `docs/ftp-alarms.md`)
+- Talk: FOSC cifrado (RSA cmd 600 NO_PADDING + AES-128-CBC IV 0) por TCP media; chunks PCM 8 kHz / 60 ms (`docs/talk.md`)
+- RTSP live: `videoSub` suele ser HEVC; mpv+nvdec mejor que ffplay low-latency; una ventana por IP (`docs/rtsp.md`)

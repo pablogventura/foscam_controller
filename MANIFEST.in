@@ -1,6 +1,7 @@
 # Incluir lo necesario para el paquete
 include README.md pyproject.toml
 recursive-include foscam *.py
+recursive-include docs *.md
 recursive-include scripts *.sh
 
 # Excluir repos de referencia (no publicar en PyPI)

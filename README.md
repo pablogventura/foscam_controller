@@ -48,6 +48,7 @@ pipx uninstall foscam-controller
 - **Configuración**: Exportar toda la configuración de una cámara a JSON y aplicarla a otras (con modo dry-run).
 - **Visor**: GUI CustomTkinter (tema oscuro) para stream RTSP, PTZ (teclado y cruceta), snapshot, audio (PyAV o ffplay).
 - **Consola CGI**: Terminal con autocompletado (Tab) para probar cualquier comando de la API.
+- **Talk**: Enviar un archivo de audio al parlante (`foscam talk --file`).
 
 ---
 
@@ -160,6 +161,24 @@ foscam console --ip 192.168.1.6 --user admin --password xxx [--port 88]
 
 Dentro: `help`, `list`, `doc <comando>`, y cualquier comando CGI con parámetros `clave=valor`. **Tab** para autocompletar.
 
+### Talk (audio al parlante)
+
+```bash
+foscam talk --ip 192.168.1.6 --user admin --password xxx --file beep.wav
+```
+
+Manda un WAV (u otro audio convertible) al parlante por el canal FOSC cifrado. Si el archivo no es PCM 8 kHz mono, se convierte. Protocolo, cifrado y lo que no alcanza (CGI sirena, TCP en claro, P2P): **[docs/talk.md](docs/talk.md)**.
+
+### Stream RTSP (visor y OpenDeck)
+
+El live se corta si hay demasiadas sesiones, si se reconecta al primer frame vacio, o si ffplay usa `nobuffer`/`framedrop` sobre `videoSub` HEVC. Visor, mpv+nvdec y botones OpenDeck: **[docs/rtsp.md](docs/rtsp.md)**.
+
+### Alarmas por FTP (snap / record en servidor)
+
+Las cámaras pueden subir JPG y clips MKV a un FTP al dispararse una alarma. Detalle, checklist del servidor (vsftpd/PASV) y comandos CGI: **[docs/ftp-alarms.md](docs/ftp-alarms.md)**.
+
+Importante: el CGI `testFtpServer` (y muchos botones “Test FTP”) **falla con frecuencia aunque el FTP real de alarmas funcione**. El criterio de éxito es ver archivos en el servidor (`FoscamCamera_<MAC>/snap` y `…/record`) o `OK LOGIN` / `OK UPLOAD` en el log del demonio FTP, no el `testResult` del CGI.
+
 ### Sin instalar el comando global
 
 Desde el directorio del proyecto:
@@ -179,15 +198,22 @@ foscam_controller/
 ├── MANIFEST.in             # Archivos incluidos en el paquete fuente
 ├── requirements.txt        # Dependencias (referencia)
 ├── README.md
+├── docs/                   # Guias internas (indice en docs/README.md)
+│   ├── talk.md             # Parlante FOSC cifrado
+│   ├── rtsp.md             # Live RTSP, visor, mpv/OpenDeck
+│   └── ftp-alarms.md       # Alarmas por FTP (vsftpd, CGI, verificacion)
 ├── foscam/
 │   ├── __init__.py
 │   ├── __main__.py         # python -m foscam
-│   ├── cli.py              # CLI (discover, config, apply, view, console)
+│   ├── cli.py              # CLI (discover, config, apply, view, console, talk)
 │   ├── client.py           # Cliente HTTP API CGI (FoscamClient)
 │   ├── discover.py         # Descubrimiento en red
 │   ├── config_io.py        # Lectura/escritura de configuración JSON
 │   ├── viewer.py           # Visor (RTSP, PTZ, snapshot, audio)
-│   └── ui/                 # Interfaz CustomTkinter del visor
+│   ├── talk.py             # Sesion TCP talk --file
+│   ├── talk_protocol.py    # STUN, wrap a1/a2, FOSC, chunks PCM
+│   ├── talk_crypto.py      # RSA cmd 600 + AES-128-CBC
+│   ├── ui/                 # Interfaz CustomTkinter del visor
 │   └── cgi_console.py      # Consola interactiva CGI
 └── scripts/
     └── publish_to_pypi.sh  # Publicar en PyPI (--test para Test PyPI)

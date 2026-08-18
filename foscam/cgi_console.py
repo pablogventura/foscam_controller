@@ -60,7 +60,8 @@ CGI_COMMAND_PARAMS = {
     "ptzGotoPresetPoint": "name=nombre (ej. TopMost, LeftMost)",
     "setDevName": "devName=...",
     "setIpInfo": "isDHCP=0|1 ip=... gate=... mask=... dns1=... dns2=...",
-    "setFtpConfig": "ftpAddr=... ftpPort=21 mode=0|1 userName=... password=...",
+    "setFtpConfig": "ftpAddr=IP (sin ftp://) ftpPort=21 mode=0|1 userName=... password=...",
+    "testFtpServer": "a menudo da testResult=-1 aunque el FTP de alarmas funcione; verificar uploads reales",
     "setSystemTime": "timeSource=0|1 ntpServer=... timeZone=... year=... mon=... day=... hour=... minute=... sec=...",
 }
 
