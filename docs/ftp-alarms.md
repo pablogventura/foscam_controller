@@ -71,6 +71,8 @@ Comprobar con `getFtpConfig` (la clave puede venir en claro en el XML: no guarde
 
 Documentación Foscam clásica: valor `2` = FTP (sin tarjeta SD hace falta FTP para persistir clips).
 
+En MPS4060 con firmware `2.141.2.47` eso no alcanzó: con `path=2` la cámara informó free/total 0 y `record` siguió en 0. Con `path=0` y una SD presente, `record` pasó a 1. El snap con `saveLocation=2` sí es el destino FTP de la foto. Antes de dar por buena la grabación al FTP, mirá `getDevState.record` y si aparece un archivo.
+
 ```text
 cmd=setSnapConfig
 snapPicQuality=1
@@ -166,6 +168,7 @@ Si ves `OK LOGIN` + `OK UPLOAD` y archivos nuevos, el FTP de alarmas está OK au
 5. ¿vsftpd está `active` y `ssl_enable=NO` (si plain FTP es lo deseado)?
 6. ¿`pasv_address` es la IP LAN correcta del servidor?
 7. ¿Sin SD (`sdState=0`) y sin FTP usable el `record` de la cámara permanece en 0?
+8. En firmware `2.141.2.47`, ¿`path=2` deja `record=0` aunque el FTP esté bien? En ese caso la grabación que sí arrancó fue con `path=0` y SD.
 
 Si 1-6 están bien y aún no hay archivos, el problema es linkage/tipo de alarma o red saliente de esa cámara concreta, no el “Test FTP” del CGI.
 
